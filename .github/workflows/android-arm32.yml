@@ -1032,7 +1032,7 @@ jobs:
           head -n 12 "$OUT/apk-badging.txt"
           grep -E "native-code|sdkVersion|package:" "$OUT/apk-badging.txt"
           grep -q "package: name='com.aicha.engine'" "$OUT/apk-badging.txt"
-          grep -q "sdkVersion:'21'" "$OUT/apk-badging.txt"
+          grep -q "minSdkVersion:'21'" "$OUT/apk-badging.txt"
           grep -q "native-code: 'armeabi-v7a'" "$OUT/apk-badging.txt"
           python3 -c "import sys, zipfile; [print(i.filename) for i in zipfile.ZipFile(sys.argv[1]).infolist()]" "$APK" > "$OUT/apk-contents.txt"
           echo "APK entries: $(wc -l < "$OUT/apk-contents.txt")"
