@@ -1,0 +1,1094 @@
+name: AICHA ENGINE 0.2 GLB - Android ARM32 Debug
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/android-arm32-glb.yml"
+      - "glb/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aicha-arm32-glb-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_TOOLS: "36.0.0"
+  PLATFORM: "android-36"
+  NDK_VERSION: "28.2.13676358"
+  CMAKE_VERSION: "3.31.6"
+  GRADLE_VERSION: "8.11.1"
+  AGP_VERSION: "8.9.1"
+  SDL_REF: "release-3.2.16"
+  JOLT_REF: "v5.2.0"
+  GLM_REF: "1.0.1"
+  MINIAUDIO_REF: "0.11.21"
+  CGLTF_REF: "v1.14"
+  IMGUI_REF: "v1.91.8"
+  LUA_VERSION: "5.4.7"
+
+jobs:
+  build-arm32:
+    name: Build AICHA ENGINE 0.1 (armeabi-v7a, Debug)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Define work directory
+        run: |
+          echo "WORK=$RUNNER_TEMP/aicha-engine" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/aicha-engine/logs"
+
+      - name: Set up JDK 17 (for Android Gradle Plugin 8.9)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle ${{ env.GRADLE_VERSION }}
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Install Android SDK components (pinned)
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$SDKMGR" --sdk_root="$SDK" --licenses > /dev/null
+          set -o pipefail
+          "$SDKMGR" --sdk_root="$SDK" --install \
+            "platforms;$PLATFORM" \
+            "build-tools;$BUILD_TOOLS" \
+            "ndk;$NDK_VERSION" \
+            "cmake;$CMAKE_VERSION"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "$SDK/cmake/$CMAKE_VERSION/bin" >> "$GITHUB_PATH"
+
+      - name: Verify toolchain versions
+        run: |
+          set -eu
+          java -version 2>&1 | head -n 1
+          gradle --version | grep -E "^Gradle" 
+          cmake --version | head -n 1
+          ninja --version
+          clang --version >/dev/null 2>&1 || c++ --version | head -n 1
+          test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          test -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2"
+          test -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
+          echo "NDK: $ANDROID_NDK_HOME"
+
+      - name: Fetch pinned third-party sources
+        run: |
+          set -eu
+          TP="$WORK/android/app/src/main/cpp/third_party"
+          mkdir -p "$TP" "$WORK/logs"
+          retry() { for i in 1 2 3; do "$@" && return 0; echo "attempt $i failed: $*" >&2; sleep 15; done; return 1; }
+          fetch() { retry git clone --depth 1 --branch "$2" "$1" "$TP/$3"; }
+          fetch https://github.com/libsdl-org/SDL.git "$SDL_REF" SDL
+          fetch https://github.com/jrouwe/JoltPhysics.git "$JOLT_REF" JoltPhysics
+          fetch https://github.com/g-truc/glm.git "$GLM_REF" glm
+          fetch https://github.com/mackron/miniaudio.git "$MINIAUDIO_REF" miniaudio
+          fetch https://github.com/jkuhlmann/cgltf.git "$CGLTF_REF" cgltf
+          fetch https://github.com/ocornut/imgui.git "$IMGUI_REF" imgui
+          retry git clone --depth 1 https://github.com/nothings/stb.git "$TP/stb"
+          curl -fsSL "https://www.lua.org/ftp/lua-$LUA_VERSION.tar.gz" | tar xz -C "$TP"
+          {
+            echo "SDL3 $SDL_REF $(git -C "$TP/SDL" rev-parse HEAD)"
+            echo "JoltPhysics $JOLT_REF $(git -C "$TP/JoltPhysics" rev-parse HEAD)"
+            echo "glm $GLM_REF $(git -C "$TP/glm" rev-parse HEAD)"
+            echo "miniaudio $MINIAUDIO_REF $(git -C "$TP/miniaudio" rev-parse HEAD)"
+            echo "cgltf $CGLTF_REF $(git -C "$TP/cgltf" rev-parse HEAD)"
+            echo "imgui $IMGUI_REF $(git -C "$TP/imgui" rev-parse HEAD)"
+            echo "stb master(unpinned, resolved) $(git -C "$TP/stb" rev-parse HEAD)"
+            echo "lua $LUA_VERSION (tarball from lua.org)"
+            echo "NDK $NDK_VERSION  CMake $CMAKE_VERSION  AGP $AGP_VERSION  Gradle $GRADLE_VERSION"
+          } | tee "$WORK/logs/versions.txt"
+
+      - name: Verify library licenses and stage notices
+        run: |
+          set -eu
+          TP="$WORK/android/app/src/main/cpp/third_party"
+          LIC="$WORK/artifact/licenses"
+          mkdir -p "$LIC"
+          check() {
+            name="$1"; shift
+            for f in "$@"; do
+              if [ -f "$f" ]; then
+                cp "$f" "$LIC/$name-$(basename "$f")"
+                echo "OK   $name <- $f"
+                return 0
+              fi
+            done
+            echo "MISSING license file for $name" >&2
+            return 1
+          }
+          check SDL3 "$TP/SDL/LICENSE.txt"
+          check JoltPhysics "$TP/JoltPhysics/LICENSE"
+          check glm "$TP/glm/copying.txt" "$TP/glm/LICENSE"
+          check miniaudio "$TP/miniaudio/LICENSE" "$TP/miniaudio/LICENSE.txt"
+          check cgltf "$TP/cgltf/LICENSE" "$TP/cgltf/LICENSE.txt"
+          check stb "$TP/stb/LICENSE" "$TP/stb/README.md"
+          check lua "$TP/lua-$LUA_VERSION/COPYRIGHT" "$TP/lua-$LUA_VERSION/README"
+          check imgui "$TP/imgui/LICENSE.txt" "$TP/imgui/LICENSE"
+          cp "$WORK/logs/versions.txt" "$WORK/artifact/versions.txt"
+
+      - name: Generate temporary Android project (runner only, not committed)
+        run: |
+          set -eu
+          APP="$WORK/android/app"
+          mkdir -p "$APP/src/main/cpp/aicha" "$APP/src/main/java"
+          cp -r "$WORK/android/app/src/main/cpp/third_party/SDL/android-project/app/src/main/java/org" "$APP/src/main/java/"
+          cat > "$WORK/android/settings.gradle" <<'AICHA_EOF_INNER'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "AichaEngine"
+          include ':app'
+          AICHA_EOF_INNER
+          cat > "$WORK/android/build.gradle" <<'AICHA_EOF_INNER'
+          plugins {
+              id 'com.android.application' version '8.9.1' apply false
+          }
+          AICHA_EOF_INNER
+          cat > "$WORK/android/gradle.properties" <<'AICHA_EOF_INNER'
+          org.gradle.jvmargs=-Xmx3g
+          android.nonTransitiveRClass=true
+          AICHA_EOF_INNER
+          cat > "$APP/build.gradle" <<'AICHA_EOF_INNER'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.aicha.engine'
+              compileSdk 36
+              ndkVersion '28.2.13676358'
+              defaultConfig {
+                  applicationId 'com.aicha.engine'
+                  minSdk 21
+                  targetSdk 36
+                  versionCode 1
+                  versionName '0.1'
+                  ndk { abiFilters 'armeabi-v7a' }
+                  externalNativeBuild {
+                      cmake {
+                          arguments '-DANDROID_STL=c++_static', '-DANDROID_PLATFORM=android-21'
+                          cppFlags '-std=c++17'
+                      }
+                  }
+              }
+              externalNativeBuild {
+                  cmake {
+                      path 'src/main/cpp/CMakeLists.txt'
+                      version '3.31.6'
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              buildTypes {
+                  debug { debuggable true }
+              }
+          }
+          AICHA_EOF_INNER
+          cat > "$APP/src/main/AndroidManifest.xml" <<'AICHA_EOF_INNER'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+              <application android:label="AICHA ENGINE 0.1" android:hasCode="true">
+                  <activity
+                      android:name="org.libsdl.app.SDLActivity"
+                      android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+                      android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          AICHA_EOF_INNER
+          SRC="$APP/src/main/cpp/aicha"
+          cat > "$SRC/log.h" <<'AICHA_EOF_INNER'
+          #pragma once
+          #include <cstdarg>
+          #include <cstdio>
+          #define AICHA_VERSION_STR "0.1"
+          #ifdef __ANDROID__
+          #include <android/log.h>
+          inline void aicha_log(const char* fmt, ...) {
+              va_list ap; va_start(ap, fmt);
+              __android_log_vprint(ANDROID_LOG_INFO, "AICHA", fmt, ap);
+              va_end(ap);
+          }
+          #else
+          inline void aicha_log(const char* fmt, ...) {
+              va_list ap; va_start(ap, fmt);
+              vprintf(fmt, ap); printf("\n");
+              va_end(ap);
+          }
+          #endif
+          AICHA_EOF_INNER
+          cat > "$SRC/lua_compat.h" <<'AICHA_EOF_INNER'
+          #pragma once
+          extern "C" {
+          #include "lua.h"
+          #include "lauxlib.h"
+          #include "lualib.h"
+          }
+          AICHA_EOF_INNER
+          cat > "$SRC/smoke_tests.h" <<'AICHA_EOF_INNER'
+          #pragma once
+          struct SmokeResult { int passed; int failed; };
+          SmokeResult run_smoke_tests();
+          AICHA_EOF_INNER
+          cat > "$SRC/audio_test.h" <<'AICHA_EOF_INNER'
+          #pragma once
+          bool aicha_audio_smoke_test();
+          AICHA_EOF_INNER
+          cat > "$SRC/impl_libs.cpp" <<'AICHA_EOF_INNER'
+          // Single translation unit for header-only C/C++ libraries.
+          #define STB_IMAGE_IMPLEMENTATION
+          #include "stb_image.h"
+          #define STB_IMAGE_WRITE_IMPLEMENTATION
+          #include "stb_image_write.h"
+          #define CGLTF_IMPLEMENTATION
+          #include "cgltf.h"
+          AICHA_EOF_INNER
+          cat > "$SRC/impl_audio.cpp" <<'AICHA_EOF_INNER'
+          // miniaudio is compiled only for Android (needs a real audio device).
+          #include "audio_test.h"
+          #include "log.h"
+          #include <cstring>
+          #define MINIAUDIO_IMPLEMENTATION
+          #include "miniaudio.h"
+          static void silent_callback(ma_device*, void* out, const void*, ma_uint32 frames) {
+              std::memset(out, 0, frames * 2 * sizeof(float));
+          }
+          bool aicha_audio_smoke_test() {
+              ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
+              cfg.playback.format = ma_format_f32;
+              cfg.playback.channels = 2;
+              cfg.sampleRate = 48000;
+              cfg.dataCallback = silent_callback;
+              ma_device dev;
+              if (ma_device_init(NULL, &cfg, &dev) != MA_SUCCESS) {
+                  aicha_log("SMOKE miniaudio: FAIL (device init)");
+                  return false;
+              }
+              const char* backend = ma_get_backend_name(dev.pContext->backend);
+              bool ok = ma_device_start(&dev) == MA_SUCCESS && ma_device_stop(&dev) == MA_SUCCESS;
+              ma_device_uninit(&dev);
+              aicha_log("SMOKE miniaudio: %s (backend=%s)", ok ? "PASS" : "FAIL", backend);
+              return ok;
+          }
+          AICHA_EOF_INNER
+          cat > "$SRC/smoke_tests.cpp" <<'AICHA_EOF_INNER'
+          #include "smoke_tests.h"
+          #include "log.h"
+          #include "lua_compat.h"
+          #include <cmath>
+          #include <cstdint>
+          #include <cstring>
+          #include <vector>
+          #include <string>
+          #include <Jolt/Jolt.h>
+          #include <Jolt/RegisterTypes.h>
+          #include <Jolt/Core/Factory.h>
+          #include <Jolt/Core/TempAllocator.h>
+          #include <Jolt/Core/JobSystemThreadPool.h>
+          #include <Jolt/Physics/PhysicsSystem.h>
+          #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+          #include <Jolt/Physics/Body/BodyCreationSettings.h>
+          #include <glm/glm.hpp>
+          #include <glm/gtc/matrix_transform.hpp>
+          #include "stb_image.h"
+          #include "stb_image_write.h"
+          #include "cgltf.h"
+
+          // ---- Jolt callbacks ----
+          static void JoltTrace(const char* fmt, ...) {
+              char buf[1024];
+              va_list list; va_start(list, fmt);
+              vsnprintf(buf, sizeof(buf), fmt, list);
+              va_end(list);
+              aicha_log("JOLT: %s", buf);
+          }
+
+          namespace Layers {
+              static constexpr JPH::ObjectLayer NON_MOVING = 0;
+              static constexpr JPH::ObjectLayer MOVING = 1;
+          }
+          namespace BPLayers {
+              static constexpr JPH::BroadPhaseLayer NON_MOVING(0);
+              static constexpr JPH::BroadPhaseLayer MOVING(1);
+              static constexpr JPH::uint NUM = 2;
+          }
+          class BPLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface {
+          public:
+              JPH::uint GetNumBroadPhaseLayers() const override { return BPLayers::NUM; }
+              JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer l) const override {
+                  return l == Layers::MOVING ? BPLayers::MOVING : BPLayers::NON_MOVING;
+              }
+              const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer) const override { return "NON_MOVING_OR_MOVING"; }
+          };
+          class ObjVsBPFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
+          public:
+              bool ShouldCollide(JPH::ObjectLayer, JPH::BroadPhaseLayer) const override { return true; }
+          };
+          class ObjPairFilter final : public JPH::ObjectLayerPairFilter {
+          public:
+              bool ShouldCollide(JPH::ObjectLayer, JPH::ObjectLayer) const override { return true; }
+          };
+
+          // ---- Test cases ----
+          static bool test_glm() {
+              glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 2.0f, 3.0f));
+              glm::vec4 p = m * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+              return std::fabs(p.x - 1.0f) < 1e-5f && std::fabs(p.y - 2.0f) < 1e-5f && std::fabs(p.z - 3.0f) < 1e-5f;
+          }
+
+          static void collect_png(void* ctx, void* data, int size) {
+              auto* out = static_cast<std::vector<unsigned char>*>(ctx);
+              auto* b = static_cast<unsigned char*>(data);
+              out->insert(out->end(), b, b + size);
+          }
+
+          static bool test_stb() {
+              const unsigned char px[16] = {255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255};
+              std::vector<unsigned char> png;
+              if (!stbi_write_png_to_func(collect_png, &png, 2, 2, 4, px, 2 * 4)) return false;
+              int w = 0, h = 0, c = 0;
+              unsigned char* out = stbi_load_from_memory(png.data(), (int)png.size(), &w, &h, &c, 4);
+              if (!out) return false;
+              bool ok = (w == 2 && h == 2 && out[0] == 255 && out[1] == 0 && out[2] == 0);
+              stbi_image_free(out);
+              return ok;
+          }
+
+          static bool test_gltf() {
+              std::string json =
+                  R"({"asset":{"version":"2.0"},"buffers":[{"byteLength":36}],)"
+                  R"("bufferViews":[{"buffer":0,"byteLength":36}],)"
+                  R"("accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],)"
+                  R"("meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],)"
+                  R"("nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0})";
+              while (json.size() % 4) json.push_back(' ');
+              const float verts[9] = {0,0,0, 1,0,0, 0,1,0};
+              std::vector<unsigned char> bin(36);
+              std::memcpy(bin.data(), verts, 36);
+              std::vector<unsigned char> glb;
+              auto put32 = [&glb](uint32_t v) { for (int i = 0; i < 4; ++i) glb.push_back((v >> (8 * i)) & 0xff); };
+              uint32_t jlen = (uint32_t)json.size(), blen = (uint32_t)bin.size();
+              put32(0x46546C67u);                       // 'glTF'
+              put32(2);
+              put32(12 + 8 + jlen + 8 + blen);
+              put32(jlen); put32(0x4E4F534Au);          // 'JSON'
+              glb.insert(glb.end(), json.begin(), json.end());
+              put32(blen); put32(0x004E4942u);          // 'BIN\0'
+              glb.insert(glb.end(), bin.begin(), bin.end());
+
+              cgltf_options opts;
+              std::memset(&opts, 0, sizeof(opts));
+              cgltf_data* data = nullptr;
+              if (cgltf_parse(&opts, glb.data(), glb.size(), &data) != cgltf_result_success) return false;
+              bool ok = cgltf_load_buffers(&opts, data, nullptr) == cgltf_result_success
+                        && data->meshes_count == 1 && data->accessors_count == 1 && data->accessors[0].count == 3;
+              cgltf_free(data);
+              return ok;
+          }
+
+          static bool test_lua() {
+              lua_State* L = luaL_newstate();
+              if (!L) return false;
+              luaL_openlibs(L);
+              if (luaL_dostring(L, "function on_touch(x, y) return x + y end") != LUA_OK) { lua_close(L); return false; }
+              lua_getglobal(L, "on_touch");
+              lua_pushnumber(L, 20); lua_pushnumber(L, 22);
+              if (lua_pcall(L, 2, 1, 0) != LUA_OK) { lua_close(L); return false; }
+              int r = (int)lua_tointeger(L, -1);
+              lua_close(L);
+              return r == 42;
+          }
+
+          static bool test_physics() {
+              JPH::RegisterDefaultAllocator();
+              JPH::Trace = JoltTrace;
+              JPH::Factory::sInstance = new JPH::Factory();
+              JPH::RegisterTypes();
+              {
+                  JPH::TempAllocatorImpl temp(4 * 1024 * 1024);
+                  JPH::JobSystemThreadPool jobs(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers, 2);
+                  BPLayerInterfaceImpl bp; ObjVsBPFilter ovb; ObjPairFilter ovo;
+                  JPH::PhysicsSystem system;
+                  system.Init(1024, 0, 1024, 1024, bp, ovb, ovo);
+                  JPH::BodyInterface& bi = system.GetBodyInterface();
+                  JPH::BoxShapeSettings box(JPH::Vec3(0.5f, 0.5f, 0.5f));
+                  JPH::ShapeSettings::ShapeResult sr = box.Create();
+                  if (sr.HasError()) { JPH::UnregisterTypes(); delete JPH::Factory::sInstance; JPH::Factory::sInstance = nullptr; return false; }
+                  JPH::BodyCreationSettings bcs(sr.Get(), JPH::RVec3(0.0, 10.0, 0.0), JPH::Quat::sIdentity(),
+                                                JPH::EMotionType::Dynamic, Layers::MOVING);
+                  JPH::BodyID id = bi.CreateAndAddBody(bcs, JPH::EActivation::Activate);
+                  for (int i = 0; i < 120; ++i) system.Update(1.0f / 60.0f, 1, &temp, &jobs);
+                  JPH::RVec3 pos = bi.GetCenterOfMassPosition(id);
+                  bi.RemoveBody(id);
+                  bi.DestroyBody(id);
+                  bool ok = pos.GetY() < 10.0f;
+                  JPH::UnregisterTypes();
+                  delete JPH::Factory::sInstance;
+                  JPH::Factory::sInstance = nullptr;
+                  return ok;
+              }
+          }
+
+          SmokeResult run_smoke_tests() {
+              struct Case { const char* name; bool (*fn)(); };
+              const Case cases[] = {
+                  {"glm", test_glm}, {"stb_image_png", test_stb}, {"cgltf_glb", test_gltf},
+                  {"lua_5_4", test_lua}, {"jolt_physics", test_physics},
+              };
+              SmokeResult r{0, 0};
+              for (const Case& c : cases) {
+                  bool ok = c.fn();
+                  aicha_log("SMOKE %s: %s", c.name, ok ? "PASS" : "FAIL");
+                  if (ok) r.passed++; else r.failed++;
+              }
+              aicha_log("SMOKE SUMMARY passed=%d failed=%d", r.passed, r.failed);
+              return r;
+          }
+          AICHA_EOF_INNER
+          cat > "$SRC/particles.h" <<'AICHA_EOF_INNER'
+          #pragma once
+          #include <cmath>
+          #include <random>
+          #include <vector>
+          // Fixed-capacity pool: particles are reused, never reallocated.
+          struct Particle {
+              float x = 0, y = 0, vx = 0, vy = 0;
+              float age = 0, life = 1, size = 4;
+              float r = 1, g = 1, b = 1;
+              bool alive = false;
+          };
+          class ParticlePool {
+          public:
+              explicit ParticlePool(size_t capacity) : pool_(capacity), rng_(1337u) {}
+              void emit_burst(float x, float y, int count) {
+                  std::uniform_real_distribution<float> ang(0.0f, 6.2831853f), spd(120.0f, 520.0f),
+                      life(0.6f, 1.1f), sz(3.0f, 7.0f), green(0.6f, 1.0f);
+                  int spawned = 0;
+                  for (Particle& p : pool_) {
+                      if (spawned >= count) break;
+                      if (p.alive) continue;
+                      float a = ang(rng_), s = spd(rng_);
+                      p.x = x; p.y = y;
+                      p.vx = std::cos(a) * s; p.vy = std::sin(a) * s;
+                      p.age = 0.0f; p.life = life(rng_); p.size = sz(rng_);
+                      p.r = 1.0f; p.g = green(rng_); p.b = 0.2f;
+                      p.alive = true;
+                      ++spawned;
+                  }
+              }
+              // dt is real delta time in seconds (no fixed per-frame step).
+              void update(float dt) {
+                  const float drag = std::exp(-2.5f * dt);
+                  for (Particle& p : pool_) {
+                      if (!p.alive) continue;
+                      p.age += dt;
+                      if (p.age >= p.life) { p.alive = false; continue; }
+                      p.vx *= drag; p.vy *= drag;
+                      p.vy += 420.0f * dt;
+                      p.x += p.vx * dt; p.y += p.vy * dt;
+                  }
+              }
+              bool any_alive() const {
+                  for (const Particle& p : pool_) if (p.alive) return true;
+                  return false;
+              }
+              template <typename Fn>
+              void for_each_alive(Fn&& fn) const {
+                  for (const Particle& p : pool_) if (p.alive) fn(p);
+              }
+          private:
+              std::vector<Particle> pool_;
+              std::mt19937 rng_;
+          };
+          AICHA_EOF_INNER
+          cat > "$SRC/font5x7.h" <<'AICHA_EOF_INNER'
+          #pragma once
+          // Minimal 5x7 bitmap font: only the glyphs used by "HELLO WORLD".
+          struct Glyph5x7 { char ch; const char* rows[7]; };
+          inline constexpr Glyph5x7 kGlyphs[] = {
+              {'H', {"10001","10001","10001","11111","10001","10001","10001"}},
+              {'E', {"11111","10000","10000","11110","10000","10000","11111"}},
+              {'L', {"10000","10000","10000","10000","10000","10000","11111"}},
+              {'O', {"01110","10001","10001","10001","10001","10001","01110"}},
+              {'W', {"10001","10001","10001","10101","10101","11011","10001"}},
+              {'R', {"11110","10001","10001","11110","10100","10010","10001"}},
+              {'D', {"11110","10001","10001","10001","10001","10001","11110"}},
+              {' ', {"00000","00000","00000","00000","00000","00000","00000"}},
+          };
+          inline const Glyph5x7* find_glyph(char c) {
+              for (const Glyph5x7& g : kGlyphs) if (g.ch == c) return &g;
+              return nullptr;
+          }
+          AICHA_EOF_INNER
+          cat > "$SRC/app.cpp" <<'AICHA_EOF_INNER'
+          #define SDL_MAIN_USE_CALLBACKS 1
+          #include <SDL3/SDL.h>
+          #include <SDL3/SDL_main.h>
+          #include <GLES2/gl2.h>
+          #include <algorithm>
+          #include <cstdio>
+          #include <string>
+          #include <vector>
+          #include "imgui.h"
+          #include "backends/imgui_impl_sdl3.h"
+          #include "backends/imgui_impl_opengl3.h"
+          #include "lua_compat.h"
+          #include "log.h"
+          #include "particles.h"
+          #include "font5x7.h"
+          #include "smoke_tests.h"
+          #include "audio_test.h"
+
+          namespace {
+
+          constexpr bool kShowPerfOverlay = true;   // set false for production builds
+          constexpr int kFrameHistory = 60;
+          constexpr float kTextCols = 65.0f;        // 11 glyphs * 6 cells - 1 gap
+          constexpr float kTextRows = 7.0f;
+          constexpr float kTouchPadding = 12.0f;    // finger tolerance around the text
+
+          struct Vertex { float x, y, r, g, b, a; };
+
+          SDL_Window* g_window = nullptr;
+          SDL_GLContext g_gl = nullptr;
+          GLuint g_program = 0, g_vbo = 0;
+          GLint g_loc_res = -1;
+          std::string g_api = "OpenGL ES 2.0";
+          float g_hz = 0.0f;
+
+          // Logical window size (input/layout space) and drawable pixels.
+          int g_lw = 0, g_lh = 0, g_pw = 0, g_ph = 0;
+          int g_last_pw = -1, g_last_ph = -1;
+
+          // Layout of HELLO WORLD in logical coordinates.
+          float g_text_x0 = 0, g_text_y0 = 0, g_text_scale = 1;
+          bool g_text_visible = true;
+          float g_respawn_timer = 0.0f;
+
+          ParticlePool g_particles(512);
+          lua_State* g_lua = nullptr;
+
+          double g_freq = 1.0;
+          Uint64 g_last_counter = 0;
+          float g_dt_hist[kFrameHistory] = {};
+          int g_dt_count = 0, g_dt_index = 0;
+          float g_inst_fps = 0.0f, g_avg_fps = 0.0f, g_frame_ms = 0.0f;
+
+          const char* kVertexSrc =
+              "attribute vec2 a_pos;\n"
+              "attribute vec4 a_color;\n"
+              "uniform vec2 u_res;\n"
+              "varying vec4 v_color;\n"
+              "void main() {\n"
+              "  vec2 ndc = vec2(a_pos.x / u_res.x * 2.0 - 1.0, 1.0 - a_pos.y / u_res.y * 2.0);\n"
+              "  gl_Position = vec4(ndc, 0.0, 1.0);\n"
+              "  v_color = a_color;\n"
+              "}\n";
+
+          const char* kFragmentSrc =
+              "precision mediump float;\n"
+              "varying vec4 v_color;\n"
+              "void main() { gl_FragColor = v_color; }\n";
+
+          const char* kLuaScript =
+              "function on_touch(x, y) return math.floor(x) + math.floor(y) end\n";
+
+          GLuint compile_shader(GLenum type, const char* src) {
+              GLuint s = glCreateShader(type);
+              glShaderSource(s, 1, &src, nullptr);
+              glCompileShader(s);
+              GLint ok = 0;
+              glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+              if (!ok) {
+                  char log[512];
+                  glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+                  aicha_log("shader compile error: %s", log);
+                  glDeleteShader(s);
+                  return 0;
+              }
+              return s;
+          }
+
+          bool create_program() {
+              GLuint vs = compile_shader(GL_VERTEX_SHADER, kVertexSrc);
+              GLuint fs = compile_shader(GL_FRAGMENT_SHADER, kFragmentSrc);
+              if (!vs || !fs) return false;
+              g_program = glCreateProgram();
+              glAttachShader(g_program, vs);
+              glAttachShader(g_program, fs);
+              glBindAttribLocation(g_program, 0, "a_pos");
+              glBindAttribLocation(g_program, 1, "a_color");
+              glLinkProgram(g_program);
+              GLint ok = 0;
+              glGetProgramiv(g_program, GL_LINK_STATUS, &ok);
+              if (!ok) {
+                  char log[512];
+                  glGetProgramInfoLog(g_program, sizeof(log), nullptr, log);
+                  aicha_log("program link error: %s", log);
+                  return false;
+              }
+              glDeleteShader(vs);
+              glDeleteShader(fs);
+              g_loc_res = glGetUniformLocation(g_program, "u_res");
+              glGenBuffers(1, &g_vbo);
+              return true;
+          }
+
+          void append_quad(std::vector<Vertex>& v, float x, float y, float w, float h,
+                           float r, float g, float b, float a) {
+              v.push_back({x, y, r, g, b, a});
+              v.push_back({x + w, y, r, g, b, a});
+              v.push_back({x, y + h, r, g, b, a});
+              v.push_back({x + w, y, r, g, b, a});
+              v.push_back({x + w, y + h, r, g, b, a});
+              v.push_back({x, y + h, r, g, b, a});
+          }
+
+          void build_text(std::vector<Vertex>& v) {
+              const char* text = "HELLO WORLD";
+              const float s = g_text_scale;
+              for (int i = 0; text[i] != '\0'; ++i) {
+                  const Glyph5x7* gl = find_glyph(text[i]);
+                  if (!gl) continue;
+                  for (int row = 0; row < 7; ++row)
+                      for (int col = 0; col < 5; ++col)
+                          if (gl->rows[row][col] == '1')
+                              append_quad(v, g_text_x0 + (i * 6 + col) * s, g_text_y0 + row * s, s, s,
+                                          1.0f, 1.0f, 1.0f, 1.0f);
+              }
+          }
+          AICHA_EOF_INNER
+          cat >> "$SRC/app.cpp" <<'AICHA_EOF_INNER'
+
+          void update_layout() {
+              int lw = 0, lh = 0, pw = 0, ph = 0;
+              SDL_GetWindowSize(g_window, &lw, &lh);
+              SDL_GetWindowSizeInPixels(g_window, &pw, &ph);
+              g_lw = lw; g_lh = lh; g_pw = pw; g_ph = ph;
+              if (pw != g_last_pw || ph != g_last_ph) {
+                  aicha_log("viewport changed: logical %dx%d drawable %dx%d", lw, lh, pw, ph);
+                  g_last_pw = pw; g_last_ph = ph;
+                  SDL_DisplayID did = SDL_GetDisplayForWindow(g_window);
+                  const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(did);
+                  if (dm) g_hz = dm->refresh_rate;
+              }
+              SDL_Rect safe{0, 0, lw, lh};
+              if (!SDL_GetWindowSafeArea(g_window, &safe)) safe = SDL_Rect{0, 0, lw, lh};
+              g_text_scale = std::min(safe.w * 0.80f / kTextCols, safe.h * 0.25f / kTextRows);
+              const float tw = kTextCols * g_text_scale, th = kTextRows * g_text_scale;
+              g_text_x0 = safe.x + (safe.w - tw) * 0.5f;
+              g_text_y0 = safe.y + (safe.h - th) * 0.5f;
+          }
+
+          void lua_on_touch(float x, float y) {
+              if (!g_lua) return;
+              lua_getglobal(g_lua, "on_touch");
+              if (!lua_isfunction(g_lua, -1)) { lua_pop(g_lua, 1); return; }
+              lua_pushnumber(g_lua, x);
+              lua_pushnumber(g_lua, y);
+              if (lua_pcall(g_lua, 2, 1, 0) != LUA_OK) {
+                  aicha_log("lua error: %s", lua_tostring(g_lua, -1));
+                  lua_pop(g_lua, 1);
+                  return;
+              }
+              aicha_log("lua on_touch -> %d", (int)lua_tointeger(g_lua, -1));
+              lua_pop(g_lua, 1);
+          }
+
+          void handle_touch(float x, float y) {
+              if (!g_text_visible) return;
+              const float x1 = g_text_x0 + kTextCols * g_text_scale;
+              const float y1 = g_text_y0 + kTextRows * g_text_scale;
+              const bool hit = x >= g_text_x0 - kTouchPadding && x <= x1 + kTouchPadding &&
+                               y >= g_text_y0 - kTouchPadding && y <= y1 + kTouchPadding;
+              if (!hit) { aicha_log("touch at %.1f,%.1f missed text", x, y); return; }
+              g_text_visible = false;
+              g_respawn_timer = 0.0f;
+              g_particles.emit_burst(x, y, 90);
+              aicha_log("touch hit text; burst at %.1f,%.1f", x, y);
+              lua_on_touch(x, y);
+          }
+
+          void update_fps(float real_dt) {
+              g_dt_hist[g_dt_index] = real_dt;
+              g_dt_index = (g_dt_index + 1) % kFrameHistory;
+              g_dt_count = std::min(g_dt_count + 1, kFrameHistory);
+              float sum = 0.0f;
+              for (int i = 0; i < g_dt_count; ++i) sum += g_dt_hist[i];
+              g_avg_fps = (sum > 0.0f) ? (float)g_dt_count / sum : 0.0f;
+              g_inst_fps = real_dt > 0.0f ? 1.0f / real_dt : 0.0f;
+              g_frame_ms = real_dt * 1000.0f;
+          }
+
+          void update_world(float dt) {
+              g_particles.update(dt);
+              if (!g_text_visible && !g_particles.any_alive()) {
+                  g_respawn_timer += dt;
+                  if (g_respawn_timer >= 0.5f) {
+                      g_text_visible = true;
+                      g_respawn_timer = 0.0f;
+                      aicha_log("effect finished; text restored");
+                  }
+              }
+          }
+
+          void draw_triangles(const std::vector<Vertex>& v) {
+              glUseProgram(g_program);
+              glUniform2f(g_loc_res, (float)g_lw, (float)g_lh);
+              glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
+              glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(Vertex), v.data(), GL_STREAM_DRAW);
+              glEnableVertexAttribArray(0);
+              glEnableVertexAttribArray(1);
+              glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)0);
+              glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void*)(2 * sizeof(float)));
+              glDrawArrays(GL_TRIANGLES, 0, (GLsizei)v.size());
+              glDisableVertexAttribArray(0);
+              glDisableVertexAttribArray(1);
+          }
+
+          void draw_overlay() {
+              ImGui_ImplOpenGL3_NewFrame();
+              ImGui_ImplSDL3_NewFrame();
+              ImGui::NewFrame();
+              ImGui::SetNextWindowPos(ImVec2(8, 8), ImGuiCond_Always);
+              ImGui::SetNextWindowBgAlpha(0.35f);
+              const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                                             ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove;
+              if (ImGui::Begin("perf", nullptr, flags)) {
+                  ImGui::Text("FPS: %.1f", g_inst_fps);
+                  ImGui::Text("AVG FPS (last %d frames): %.1f", kFrameHistory, g_avg_fps);
+                  ImGui::Text("FRAME: %.2f ms", g_frame_ms);
+                  ImGui::Text("RES: %dx%d (drawable %dx%d)", g_lw, g_lh, g_pw, g_ph);
+                  ImGui::Text("ASPECT: %.3f", g_lh > 0 ? (float)g_lw / (float)g_lh : 0.0f);
+                  ImGui::Text("REFRESH: %.1f Hz", g_hz);
+                  ImGui::Text("API: %s", g_api.c_str());
+              }
+              ImGui::End();
+              ImGui::Render();
+              ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+          }
+
+          void render_frame() {
+              glViewport(0, 0, g_pw, g_ph);
+              glClearColor(0.02f, 0.02f, 0.06f, 1.0f);
+              glClear(GL_COLOR_BUFFER_BIT);
+              glEnable(GL_BLEND);
+              glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+              std::vector<Vertex> verts;
+              if (g_text_visible) build_text(verts);
+              g_particles.for_each_alive([&verts](const Particle& p) {
+                  const float alpha = 1.0f - p.age / p.life;   // fades out over lifetime
+                  append_quad(verts, p.x - p.size * 0.5f, p.y - p.size * 0.5f, p.size, p.size,
+                              p.r, p.g, p.b, alpha);
+              });
+              if (!verts.empty()) draw_triangles(verts);
+
+              if (kShowPerfOverlay) draw_overlay();
+          }
+
+          }  // namespace
+          AICHA_EOF_INNER
+          cat >> "$SRC/app.cpp" <<'AICHA_EOF_INNER'
+
+          SDL_AppResult SDL_AppInit(void** appstate, int, char**) {
+              *appstate = nullptr;
+              aicha_log("AICHA ENGINE %s starting", AICHA_VERSION_STR);
+              SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+              if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
+                  aicha_log("SDL_Init failed: %s", SDL_GetError());
+                  return SDL_APP_FAILURE;
+              }
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+              SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+              SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+              SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
+
+              g_window = SDL_CreateWindow("AICHA ENGINE 0.1", 1280, 720,
+                                          SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+              if (!g_window) { aicha_log("SDL_CreateWindow failed: %s", SDL_GetError()); return SDL_APP_FAILURE; }
+              g_gl = SDL_GL_CreateContext(g_window);
+              if (!g_gl) { aicha_log("SDL_GL_CreateContext failed: %s", SDL_GetError()); return SDL_APP_FAILURE; }
+              SDL_GL_SetSwapInterval(1);
+
+              const char* vendor = (const char*)glGetString(GL_VENDOR);
+              const char* renderer = (const char*)glGetString(GL_RENDERER);
+              const char* version = (const char*)glGetString(GL_VERSION);
+              aicha_log("GL vendor=%s renderer=%s version=%s", vendor ? vendor : "?",
+                        renderer ? renderer : "?", version ? version : "?");
+              g_api = version ? version : "OpenGL ES 2.0";
+
+              if (!create_program()) return SDL_APP_FAILURE;
+
+              IMGUI_CHECKVERSION();
+              ImGui::CreateContext();
+              ImGui::GetIO().IniFilename = nullptr;
+              ImGui_ImplSDL3_InitForOpenGL(g_window, g_gl);
+              ImGui_ImplOpenGL3_Init("#version 100");
+
+              g_lua = luaL_newstate();
+              if (g_lua) {
+                  luaL_openlibs(g_lua);
+                  if (luaL_dostring(g_lua, kLuaScript) != LUA_OK) {
+                      aicha_log("lua script error: %s", lua_tostring(g_lua, -1));
+                      lua_pop(g_lua, 1);
+                  }
+              }
+
+              const SmokeResult smoke = run_smoke_tests();
+              aicha_log("smoke tests on device: passed=%d failed=%d", smoke.passed, smoke.failed);
+              aicha_audio_smoke_test();
+
+              update_layout();
+              g_freq = (double)SDL_GetPerformanceFrequency();
+              g_last_counter = SDL_GetPerformanceCounter();
+              return SDL_APP_CONTINUE;
+          }
+
+          SDL_AppResult SDL_AppEvent(void*, SDL_Event* event) {
+              ImGui_ImplSDL3_ProcessEvent(event);
+              switch (event->type) {
+                  case SDL_EVENT_QUIT:
+                      return SDL_APP_SUCCESS;
+                  case SDL_EVENT_FINGER_DOWN:
+                      handle_touch(event->tfinger.x * (float)g_lw, event->tfinger.y * (float)g_lh);
+                      break;
+                  case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                      if (event->button.which != SDL_TOUCH_MOUSEID)
+                          handle_touch(event->button.x, event->button.y);
+                      break;
+                  default:
+                      break;
+              }
+              return SDL_APP_CONTINUE;
+          }
+
+          SDL_AppResult SDL_AppIterate(void*) {
+              const Uint64 now = SDL_GetPerformanceCounter();
+              const float real_dt = (float)((double)(now - g_last_counter) / g_freq);
+              g_last_counter = now;
+              update_fps(real_dt);                       // FPS uses real frame times
+              update_layout();
+              update_world(std::min(real_dt, 0.1f));    // simulation clamps stalls only
+              render_frame();
+              SDL_GL_SwapWindow(g_window);
+              return SDL_APP_CONTINUE;
+          }
+
+          void SDL_AppQuit(void*, SDL_AppResult) {
+              if (g_lua) { lua_close(g_lua); g_lua = nullptr; }
+              if (ImGui::GetCurrentContext()) {
+                  ImGui_ImplOpenGL3_Shutdown();
+                  ImGui_ImplSDL3_Shutdown();
+                  ImGui::DestroyContext();
+              }
+              if (g_vbo) glDeleteBuffers(1, &g_vbo);
+              if (g_program) glDeleteProgram(g_program);
+              if (g_gl) SDL_GL_DestroyContext(g_gl);
+              if (g_window) SDL_DestroyWindow(g_window);
+              SDL_Quit();
+          }
+          AICHA_EOF_INNER
+          cat > "$APP/src/main/cpp/CMakeLists.txt" <<'AICHA_EOF_INNER'
+          cmake_minimum_required(VERSION 3.22)
+          project(aicha_engine LANGUAGES C CXX)
+          set(CMAKE_CXX_STANDARD 17)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+          set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/aicha)
+
+          # SDL3 as shared library (loaded by org.libsdl.app.SDLActivity).
+          set(SDL_SHARED ON CACHE BOOL "" FORCE)
+          set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+          set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+          add_subdirectory(${TP}/SDL SDL)
+
+          # Jolt Physics (no samples/tests).
+          set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+          set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
+          set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
+          set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
+          set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+          add_subdirectory(${TP}/JoltPhysics/Build JoltBuild)
+
+          # Lua 5.4 core (no standalone interpreter).
+          file(GLOB LUA_SOURCES ${TP}/lua-5.4.7/src/*.c)
+          list(FILTER LUA_SOURCES EXCLUDE REGEX ".*/(lua|luac)\\.c$")
+          add_library(lua54 STATIC ${LUA_SOURCES})
+          target_include_directories(lua54 PUBLIC ${TP}/lua-5.4.7/src)
+
+          # Dear ImGui with SDL3 + OpenGL ES 2 backends.
+          add_library(imgui STATIC
+              ${TP}/imgui/imgui.cpp
+              ${TP}/imgui/imgui_draw.cpp
+              ${TP}/imgui/imgui_tables.cpp
+              ${TP}/imgui/imgui_widgets.cpp
+              ${TP}/imgui/backends/imgui_impl_sdl3.cpp
+              ${TP}/imgui/backends/imgui_impl_opengl3.cpp)
+          target_include_directories(imgui PUBLIC ${TP}/imgui ${TP}/imgui/backends)
+          target_compile_definitions(imgui PUBLIC IMGUI_IMPL_OPENGL_ES2)
+          target_link_libraries(imgui PUBLIC SDL3::SDL3)
+
+          # Header-only libraries: stb, cgltf, GLM; miniaudio (Android audio).
+          add_library(third_impl STATIC ${SRC}/impl_libs.cpp)
+          target_include_directories(third_impl PUBLIC ${TP}/stb ${TP}/cgltf)
+          add_library(audio_impl STATIC ${SRC}/impl_audio.cpp)
+          target_include_directories(audio_impl PUBLIC ${TP}/miniaudio)
+          add_library(glm_headers INTERFACE)
+          target_include_directories(glm_headers INTERFACE ${TP}/glm)
+
+          # The library name must be "main": SDLActivity loads libmain.so.
+          add_library(main SHARED
+              ${SRC}/app.cpp
+              ${SRC}/smoke_tests.cpp)
+          target_include_directories(main PRIVATE ${SRC} ${TP}/stb ${TP}/cgltf)
+          target_link_libraries(main PRIVATE
+              SDL3::SDL3 imgui lua54 Jolt third_impl audio_impl glm_headers
+              GLESv2 log dl OpenSLES android)
+          AICHA_EOF_INNER
+          mkdir -p "$WORK/host"
+          cat > "$WORK/host/CMakeLists.txt" <<'AICHA_EOF_INNER'
+          cmake_minimum_required(VERSION 3.22)
+          project(aicha_host_smoke LANGUAGES C CXX)
+          set(CMAKE_CXX_STANDARD 17)
+          set(TP ${CMAKE_CURRENT_SOURCE_DIR}/../android/app/src/main/cpp/third_party)
+          set(SRC ${CMAKE_CURRENT_SOURCE_DIR}/../android/app/src/main/cpp/aicha)
+          set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+          set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
+          set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
+          set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
+          set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+          add_subdirectory(${TP}/JoltPhysics/Build JoltBuild)
+          file(GLOB LUA_SOURCES ${TP}/lua-5.4.7/src/*.c)
+          list(FILTER LUA_SOURCES EXCLUDE REGEX ".*/(lua|luac)\\.c$")
+          add_library(lua54 STATIC ${LUA_SOURCES})
+          target_include_directories(lua54 PUBLIC ${TP}/lua-5.4.7/src)
+          target_compile_definitions(lua54 PRIVATE LUA_USE_LINUX)
+          target_link_libraries(lua54 PUBLIC m dl)
+          add_library(third_impl STATIC ${SRC}/impl_libs.cpp)
+          target_include_directories(third_impl PUBLIC ${TP}/stb ${TP}/cgltf)
+          add_executable(aicha_host_smoke host_main.cpp ${SRC}/smoke_tests.cpp)
+          target_include_directories(aicha_host_smoke PRIVATE ${SRC} ${TP}/glm ${TP}/stb ${TP}/cgltf ${TP}/lua-5.4.7/src)
+          target_link_libraries(aicha_host_smoke PRIVATE Jolt lua54 third_impl)
+          AICHA_EOF_INNER
+          cat > "$WORK/host/host_main.cpp" <<'AICHA_EOF_INNER'
+          #include "smoke_tests.h"
+          int main() {
+              const SmokeResult r = run_smoke_tests();
+              return r.failed == 0 ? 0 : 1;
+          }
+          AICHA_EOF_INNER
+
+      - name: Overlay GLB viewer and reader onto the generated project
+        run: |
+          set -eu
+          CPP="$WORK/android/app/src/main/cpp"
+          cp "$GITHUB_WORKSPACE/glb/CMakeLists.txt" "$CPP/CMakeLists.txt"
+          rm -rf "$CPP/viewer" "$CPP/aicha_glb_pipeline"
+          cp -r "$GITHUB_WORKSPACE/glb/viewer" "$CPP/viewer"
+          cp -r "$GITHUB_WORKSPACE/glb/aicha_glb_pipeline" "$CPP/aicha_glb_pipeline"
+          mkdir -p "$WORK/android/app/src/main/assets/models"
+          cp "$GITHUB_WORKSPACE"/glb/assets/models/*.glb "$WORK/android/app/src/main/assets/models/"
+          ls "$WORK/android/app/src/main/assets/models"
+
+      - name: Run GLB reader unit tests on host (real execution)
+        run: |
+          set -euo pipefail
+          RD="$WORK/reader"
+          mkdir -p "$WORK/artifact/test-results" "$WORK/logs"
+          rm -rf "$RD" && cp -r "$GITHUB_WORKSPACE/glb/aicha_glb_pipeline" "$RD"
+          ln -s "$WORK/android/app/src/main/cpp/third_party" "$RD/third_party"
+          cmake -S "$RD" -B "$RD/build" -G Ninja -DAICHA_GLB_BUILD_TESTS=ON -DCMAKE_BUILD_TYPE=Release 2>&1 | tee "$WORK/logs/reader-configure.log"
+          cmake --build "$RD/build" --parallel 2>&1 | tee "$WORK/logs/reader-build.log"
+          "$RD/build/aicha_glb_tests" 2>&1 | tee "$WORK/artifact/test-results/reader-tests.txt"
+
+      - name: Build and run host smoke tests (real execution on x86-64)
+        run: |
+          set -euo pipefail
+          OUT="$WORK/artifact/test-results"
+          mkdir -p "$OUT"
+          cmake -S "$WORK/host" -B "$WORK/host/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            2>&1 | tee "$WORK/logs/host-configure.log"
+          cmake --build "$WORK/host/build" --parallel 2>&1 | tee "$WORK/logs/host-build.log"
+          "$WORK/host/build/aicha_host_smoke" 2>&1 | tee "$OUT/host-smoke.txt"
+
+      - name: Build APK with Gradle (CMake + NDK Clang, armeabi-v7a)
+        run: |
+          set -euo pipefail
+          gradle -p "$WORK/android" :app:assembleDebug --no-daemon --console=plain --stacktrace \
+            2>&1 | tee "$WORK/logs/gradle-assemble.log"
+          test -s "$WORK/android/app/build/outputs/apk/debug/app-debug.apk"
+
+      - name: Verify APK (package, minSdk, ABI, native libs, signature)
+        run: |
+          set -euo pipefail
+          APK="$WORK/android/app/build/outputs/apk/debug/app-debug.apk"
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          OUT="$WORK/artifact"
+          mkdir -p "$OUT/apk"
+          cp "$APK" "$OUT/apk/AICHA-ENGINE-0.2-GLB-debug-armeabi-v7a.apk"
+          "$BT/aapt2" dump badging "$APK" > "$OUT/apk-badging.txt"
+          head -n 12 "$OUT/apk-badging.txt"
+          grep -E "native-code|sdkVersion|package:" "$OUT/apk-badging.txt"
+          grep -q "package: name='com.aicha.engine'" "$OUT/apk-badging.txt"
+          grep -q "minSdkVersion:'21'" "$OUT/apk-badging.txt"
+          grep -q "native-code: 'armeabi-v7a'" "$OUT/apk-badging.txt"
+          python3 -c "import sys, zipfile; [print(i.filename) for i in zipfile.ZipFile(sys.argv[1]).infolist()]" "$APK" > "$OUT/apk-contents.txt"
+          echo "APK entries: $(wc -l < "$OUT/apk-contents.txt")"
+          grep "lib/" "$OUT/apk-contents.txt" || echo "no lib/ entries found"
+          grep -q "lib/armeabi-v7a/libmain.so" "$OUT/apk-contents.txt"
+          grep -q "lib/armeabi-v7a/libSDL3.so" "$OUT/apk-contents.txt"
+          if grep -q "lib/arm64-v8a/" "$OUT/apk-contents.txt"; then
+            echo "ERROR: unexpected arm64-v8a libraries in APK" >&2
+            exit 1
+          fi
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tee "$OUT/apk-signature.txt"
+          cp "$WORK/logs/gradle-assemble.log" "$OUT/gradle-assemble.log"
+
+      - name: Stage build logs
+        if: always()
+        run: |
+          mkdir -p "$WORK/artifact/logs"
+          cp -r "$WORK/logs/." "$WORK/artifact/logs/"
+
+      - name: Upload APK and test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: AICHA-ENGINE-0.2-GLB-ARM32-DEBUG
+          path: ${{ runner.temp }}/aicha-engine/artifact
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build logs (diagnostics)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AICHA-ENGINE-0.2-GLB-build-logs
+          path: ${{ runner.temp }}/aicha-engine/logs
+          if-no-files-found: warn
+          retention-days: 14
