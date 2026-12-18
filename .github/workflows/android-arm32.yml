@@ -1029,10 +1029,13 @@ jobs:
           mkdir -p "$OUT/apk"
           cp "$APK" "$OUT/apk/AICHA-ENGINE-0.1-debug-armeabi-v7a.apk"
           "$BT/aapt2" dump badging "$APK" > "$OUT/apk-badging.txt"
+          head -n 12 "$OUT/apk-badging.txt"
+          grep -E "native-code|sdkVersion|package:" "$OUT/apk-badging.txt"
           grep -q "package: name='com.aicha.engine'" "$OUT/apk-badging.txt"
           grep -q "sdkVersion:'21'" "$OUT/apk-badging.txt"
           grep -q "native-code: 'armeabi-v7a'" "$OUT/apk-badging.txt"
           unzip -l "$APK" > "$OUT/apk-contents.txt"
+          grep "\.so" "$OUT/apk-contents.txt"
           grep -q "lib/armeabi-v7a/libmain.so" "$OUT/apk-contents.txt"
           grep -q "lib/armeabi-v7a/libSDL3.so" "$OUT/apk-contents.txt"
           if grep -q "lib/arm64-v8a/" "$OUT/apk-contents.txt"; then
