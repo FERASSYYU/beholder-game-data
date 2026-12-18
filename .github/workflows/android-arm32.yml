@@ -1034,8 +1034,9 @@ jobs:
           grep -q "package: name='com.aicha.engine'" "$OUT/apk-badging.txt"
           grep -q "sdkVersion:'21'" "$OUT/apk-badging.txt"
           grep -q "native-code: 'armeabi-v7a'" "$OUT/apk-badging.txt"
-          unzip -l "$APK" > "$OUT/apk-contents.txt"
-          grep "\.so" "$OUT/apk-contents.txt"
+          python3 -c "import sys, zipfile; [print(i.filename) for i in zipfile.ZipFile(sys.argv[1]).infolist()]" "$APK" > "$OUT/apk-contents.txt"
+          echo "APK entries: $(wc -l < "$OUT/apk-contents.txt")"
+          grep "lib/" "$OUT/apk-contents.txt" || echo "no lib/ entries found"
           grep -q "lib/armeabi-v7a/libmain.so" "$OUT/apk-contents.txt"
           grep -q "lib/armeabi-v7a/libSDL3.so" "$OUT/apk-contents.txt"
           if grep -q "lib/arm64-v8a/" "$OUT/apk-contents.txt"; then
