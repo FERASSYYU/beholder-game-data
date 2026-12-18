@@ -27,7 +27,6 @@ env:
   CGLTF_REF: "v1.14"
   IMGUI_REF: "v1.91.8"
   LUA_VERSION: "5.4.7"
-  WORK: ${{ runner.temp }}/aicha-engine
 
 jobs:
   build-arm32:
@@ -37,6 +36,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Define work directory
+        run: echo "WORK=$RUNNER_TEMP/aicha-engine" >> "$GITHUB_ENV"
 
       - name: Set up JDK 17 (for Android Gradle Plugin 8.9)
         uses: actions/setup-java@v4
