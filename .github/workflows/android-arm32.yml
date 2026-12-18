@@ -38,7 +38,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Define work directory
-        run: echo "WORK=$RUNNER_TEMP/aicha-engine" >> "$GITHUB_ENV"
+        run: |
+          echo "WORK=$RUNNER_TEMP/aicha-engine" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/aicha-engine/logs"
 
       - name: Set up JDK 17 (for Android Gradle Plugin 8.9)
         uses: actions/setup-java@v4
@@ -76,7 +78,7 @@ jobs:
           cmake --version | head -n 1
           ninja --version
           clang --version >/dev/null 2>&1 || c++ --version | head -n 1
-          test -x "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+          test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
           test -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt2"
           test -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
           echo "NDK: $ANDROID_NDK_HOME"
