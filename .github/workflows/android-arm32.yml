@@ -340,6 +340,7 @@ jobs:
               JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer l) const override {
                   return l == Layers::MOVING ? BPLayers::MOVING : BPLayers::NON_MOVING;
               }
+              const char* GetBroadPhaseLayerName(JPH::BroadPhaseLayer) const override { return "NON_MOVING_OR_MOVING"; }
           };
           class ObjVsBPFilter final : public JPH::ObjectVsBroadPhaseLayerFilter {
           public:
