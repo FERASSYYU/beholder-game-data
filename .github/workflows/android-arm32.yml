@@ -88,14 +88,15 @@ jobs:
           set -eu
           TP="$WORK/android/app/src/main/cpp/third_party"
           mkdir -p "$TP" "$WORK/logs"
-          fetch() { git clone --depth 1 --branch "$2" "$1" "$TP/$3"; }
+          retry() { for i in 1 2 3; do "$@" && return 0; echo "attempt $i failed: $*" >&2; sleep 15; done; return 1; }
+          fetch() { retry git clone --depth 1 --branch "$2" "$1" "$TP/$3"; }
           fetch https://github.com/libsdl-org/SDL.git "$SDL_REF" SDL
           fetch https://github.com/jrouwe/JoltPhysics.git "$JOLT_REF" JoltPhysics
           fetch https://github.com/g-truc/glm.git "$GLM_REF" glm
           fetch https://github.com/mackron/miniaudio.git "$MINIAUDIO_REF" miniaudio
           fetch https://github.com/jkuhlmann/cgltf.git "$CGLTF_REF" cgltf
           fetch https://github.com/ocornut/imgui.git "$IMGUI_REF" imgui
-          git clone --depth 1 https://github.com/nothings/stb.git "$TP/stb"
+          retry git clone --depth 1 https://github.com/nothings/stb.git "$TP/stb"
           curl -fsSL "https://www.lua.org/ftp/lua-$LUA_VERSION.tar.gz" | tar xz -C "$TP"
           {
             echo "SDL3 $SDL_REF $(git -C "$TP/SDL" rev-parse HEAD)"
