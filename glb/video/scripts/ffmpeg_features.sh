@@ -8,6 +8,7 @@ exec ./configure \
   --disable-everything --disable-programs --disable-doc --disable-debug \
   --disable-network --disable-avdevice --disable-avfilter --disable-postproc \
   --disable-bzlib --disable-lzma --disable-iconv --disable-libxml2 --disable-asm \
+  --disable-vulkan --disable-hwaccels \
   --enable-avcodec --enable-avformat --enable-avutil --enable-swscale --enable-swresample \
   --enable-decoder=h264,hevc,vp8,vp9,mpeg4,mpeg2video,mpeg1video,mjpeg,theora,wmv3,vc1 \
   --enable-decoder=mp3float,mp3,aac,flac,vorbis,pcm_s16le,pcm_s16be,pcm_u8,pcm_s24le,pcm_s32le,pcm_f32le \

@@ -1012,8 +1012,12 @@ jobs:
           retry() { for i in 1 2 3; do "$@" && return 0; echo "attempt $i failed: $*" >&2; sleep 15; done; return 1; }
           retry git clone --depth 1 --branch "$FFMPEG_REF" https://github.com/FFmpeg/FFmpeg.git "$FF"
           echo "FFmpeg $FFMPEG_REF $(git -C "$FF" rev-parse HEAD)" | tee -a "$WORK/logs/versions.txt"
-          sh "$GITHUB_WORKSPACE/glb/video/scripts/build_ffmpeg_android.sh" \
-            "$ANDROID_NDK_HOME" "$FF" "$WORK/ffmpeg-android" 2>&1 | tee "$WORK/logs/ffmpeg-android.log" | tail -n 5
+          if ! sh "$GITHUB_WORKSPACE/glb/video/scripts/build_ffmpeg_android.sh" \
+               "$ANDROID_NDK_HOME" "$FF" "$WORK/ffmpeg-android" > "$WORK/logs/ffmpeg-android.log" 2>&1; then
+            grep -n -B2 -A3 "error" "$WORK/logs/ffmpeg-android.log" | head -n 60
+            tail -n 40 "$WORK/logs/ffmpeg-android.log"
+            exit 1
+          fi
           test -f "$WORK/ffmpeg-android/lib/libavcodec.a"
           test -f "$WORK/ffmpeg-android/lib/libswscale.a"
 
