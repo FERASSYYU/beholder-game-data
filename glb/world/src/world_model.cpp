@@ -35,6 +35,11 @@ void visit(const aicha::glb::ModelAsset& asset, int32_t node_index, const glm::m
                 fp.color[2] = mat.base_color_factor.b;
                 fp.color[3] = mat.base_color_factor.a;
                 fp.has_base_texture = mat.base_color_texture >= 0;
+                fp.base_texture = mat.base_color_texture;
+                fp.base_texcoord = mat.base_color_texcoord;
+                fp.alpha_mode = static_cast<int>(mat.alpha_mode);
+                fp.alpha_cutoff = mat.alpha_cutoff;
+                fp.double_sided = mat.double_sided;
             }
             out.push_back(fp);
         }
